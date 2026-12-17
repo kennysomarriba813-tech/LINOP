@@ -1,0 +1,676 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+if not player then return end
+
+local CONFIG_FILE = "KNY_HUB_Config.json"
+local autoSave = true
+
+local KNOWN_BG_IDS = {
+	["113997569040171"] = true,
+	["111846558754599"] = true,
+	["138685792879446"] = true
+}
+
+local function defaultCfg()
+	return {
+		bgId = "113997569040171",
+		bgPreset = "Default Void (113997569040171)",
+		bgTransparency = 65,
+		fovColor = {124, 58, 237},
+		espColor = {124, 58, 237},
+		hitboxColor = {168, 85, 247},
+		fovRadius = 195,
+		smoothness = 75,
+		aimDistance = 360,
+		aimPart = "Torso",
+		aimPrediction = true,
+		predictionScale = 1.0,
+		onlyWhileAiming = false,
+		showFOV = true,
+		ignoreTeam = true,
+		visibleOnly = false,
+		hitboxEnabled = false,
+		hitboxSize = 14,
+		hitboxTransparency = 0.55,
+		hitboxShowOutline = true,
+		espDistance = 2500,
+		bodyHighlight = true,
+		bypassEnabled = true,
+		walkSpeedValue = 28,
+		walkSpeedEnabled = false,
+		cameraZoomEnabled = false,
+		cameraZoomDistance = 60,
+		antiLagEnabled = false,
+		flyEnabled = false,
+		flySpeed = 48,
+		flySpinSpeed = 3.2,
+		minimapRadius = 300
+	}
+end
+
+local cfg = defaultCfg()
+
+local function canFile()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function saveCfg()
+	if not autoSave or not canFile() then return end
+	pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(cfg))
+	end)
+end
+
+pcall(function()
+	if canFile() and isfile(CONFIG_FILE) then
+		local raw = readfile(CONFIG_FILE)
+		local dec = type(raw) == "string" and HttpService:JSONDecode(raw)
+		if type(dec) == "table" then
+			for k, v in pairs(dec) do
+				cfg[k] = v
+			end
+		end
+	end
+end)
+
+local function digits(s)
+	return tostring(s or ""):match("%d+") or "113997569040171"
+end
+
+local function asset(s)
+	local d = tostring(s or ""):match("%d+")
+	return d and ("rbxassetid://" .. d) or ""
+end
+
+if not KNOWN_BG_IDS[digits(cfg.bgId)] then
+	cfg.bgId = "113997569040171"
+	cfg.bgPreset = "Default Void (113997569040171)"
+end
+
+local function toColor(v, fb)
+	if typeof(v) == "Color3" then return v end
+	if type(v) == "table" then
+		local r = tonumber(v[1] or v.r or v.R) or 124
+		local g = tonumber(v[2] or v.g or v.G) or 58
+		local b = tonumber(v[3] or v.b or v.B) or 237
+		if r <= 1 and g <= 1 and b <= 1 and (r > 0 or g > 0 or b > 0) then
+			return Color3.new(math.clamp(r, 0, 1), math.clamp(g, 0, 1), math.clamp(b, 0, 1))
+		end
+		return Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+	end
+	if type(v) == "string" then
+		local h = v:gsub("#", "")
+		if #h == 6 and h:match("^%x+$") then
+			return Color3.fromHex("#" .. h)
+		end
+	end
+	return fb or Color3.fromRGB(124, 58, 237)
+end
+
+local function toRgb(c)
+	local col = toColor(c)
+	return {
+		math.floor(col.R * 255 + 0.5),
+		math.floor(col.G * 255 + 0.5),
+		math.floor(col.B * 255 + 0.5)
+	}
+end
+
+-- Bypass seguro
+pcall(function()
+	if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function" then
+		local old
+		old = hookmetamethod(game, "__namecall", function(self, ...)
+			if cfg.bypassEnabled ~= false and not checkcaller() and self == player then
+				local m = getnamecallmethod()
+				if m == "Kick" or m == "kick" then
+					return nil
+				end
+			end
+			return old(self, ...)
+		end)
+	end
+	if type(getconnections) == "function" and player and player.Idled then
+		for _, conn in ipairs(getconnections(player.Idled)) do
+			if type(conn.Disable) == "function" then
+				conn:Disable()
+			end
+		end
+	end
+end)
+
+local function isEnemy(plr)
+	if not plr or plr == player then return false end
+	if not cfg.ignoreTeam then return true end
+	if player.Team and plr.Team then return player.Team ~= plr.Team end
+	if player.TeamColor and plr.TeamColor then return player.TeamColor ~= plr.TeamColor end
+	return true
+end
+
+local function isAlive(ch)
+	if not ch or not ch.Parent then return false end
+	local hum = ch:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0
+end
+
+local function getRootHum()
+	local ch = player.Character
+	if not ch then return nil, nil end
+	local root = ch:FindFirstChild("HumanoidRootPart")
+		or ch:FindFirstChild("UpperTorso")
+		or ch:FindFirstChild("Torso")
+		or ch:FindFirstChild("Head")
+	return root, ch:FindFirstChildOfClass("Humanoid")
+end
+
+-- Anti-Lag
+local lagSnap, lagBusy = {saved = false, l = {}, w = {}}, false
+local function setAntiLag(on)
+	if lagBusy then return end
+	lagBusy = true
+	pcall(function()
+		if on then
+			if not lagSnap.saved then
+				lagSnap.saved = true
+				lagSnap.shadows = Lighting.GlobalShadows
+				for _, x in ipairs(Lighting:GetChildren()) do
+					if x:IsA("PostEffect") or x:IsA("Atmosphere") then
+						table.insert(lagSnap.l, {x, x:IsA("PostEffect") and x.Enabled or x.Density})
+					end
+				end
+				for _, o in ipairs(Workspace:GetDescendants()) do
+					if o:IsA("BasePart") then
+						table.insert(lagSnap.w, {o, o.Material, o.CastShadow})
+					elseif o:IsA("Decal") or o:IsA("Texture") then
+						table.insert(lagSnap.w, {o, o.Transparency})
+					elseif o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") then
+						table.insert(lagSnap.w, {o, o.Enabled})
+					end
+				end
+			end
+			Lighting.GlobalShadows = false
+			for _, it in ipairs(lagSnap.l) do
+				if it[1] and it[1].Parent then
+					if it[1]:IsA("PostEffect") then it[1].Enabled = false else it[1].Density = 0 end
+				end
+			end
+			for i, o in ipairs(Workspace:GetDescendants()) do
+				if not (player.Character and o:IsDescendantOf(player.Character)) then
+					if o:IsA("BasePart") then
+						o.Material = Enum.Material.SmoothPlastic
+						o.CastShadow = false
+					elseif o:IsA("Decal") or o:IsA("Texture") then
+						o.Transparency = 1
+					elseif o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") then
+						o.Enabled = false
+					end
+				end
+				if i % 400 == 0 then task.wait() end
+			end
+		elseif lagSnap.saved then
+			Lighting.GlobalShadows = lagSnap.shadows
+			for _, it in ipairs(lagSnap.l) do
+				if it[1] and it[1].Parent then
+					if it[1]:IsA("PostEffect") then it[1].Enabled = it[2] else it[1].Density = it[2] end
+				end
+			end
+			for i, it in ipairs(lagSnap.w) do
+				local o = it[1]
+				if o and o.Parent then
+					if o:IsA("BasePart") then
+						o.Material = it[2]
+						o.CastShadow = it[3]
+					elseif o:IsA("Decal") or o:IsA("Texture") then
+						o.Transparency = it[2]
+					elseif o:IsA("ParticleEmitter") or o:IsA("Trail") or o:IsA("Beam") then
+						o.Enabled = it[2]
+					end
+				end
+				if i % 400 == 0 then task.wait() end
+			end
+		end
+	end)
+	lagBusy = false
+end
+
+-- Cargar WindUI
+local WindUI
+for _, url in ipairs({
+	"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+	"https://raw.githubusercontent.com/Footagesus/WindUI/main/main.lua"
+}) do
+	local ok, src = pcall(function() return game:HttpGet(url, true) end)
+	if not ok or type(src) ~= "string" or #src < 100 then
+		ok, src = pcall(function() return game:HttpGet(url) end)
+	end
+	if ok and type(src) == "string" and #src >= 100 then
+		local fn = loadstring(src)
+		if type(fn) == "function" then
+			local okRun, lib = pcall(fn)
+			if okRun and type(lib) == "table" then
+				WindUI = lib
+				break
+			end
+		end
+	end
+end
+if not WindUI then return end
+
+local themeHex = "#" .. toColor(cfg.fovColor):ToHex()
+pcall(function()
+	if type(WindUI.AddTheme) == "function" then
+		WindUI:AddTheme({
+			Name = "NegroPuro",
+			Accent = themeHex,
+			Dialog = "#050508",
+			Outline = themeHex,
+			Text = "#FFFFFF",
+			Placeholder = "#B4B4C2",
+			Background = "#040406",
+			Button = "#0D0D14",
+			Icon = "#D8B4FE"
+		})
+	end
+end)
+
+local Window = WindUI:CreateWindow({
+	Title = "KNY_HUB",
+	Icon = "sparkles",
+	Author = "By Kenny",
+	Folder = "KNY_WindConfig",
+	Size = UDim2.fromOffset(390, 310),
+	Open = true,
+	Transparent = true,
+	Theme = "NegroPuro",
+	Background = asset(cfg.bgId),
+	BackgroundImageTransparency = math.clamp((tonumber(cfg.bgTransparency) or 65) / 100, 0, 1),
+	User = {Enabled = true, Anonymous = false}
+})
+if not Window then return end
+
+local function applyAccent(col)
+	col = toColor(col)
+	pcall(function() if type(Window.SetTheme) == "function" then Window:SetTheme("NegroPuro") end end)
+	pcall(function()
+		for _, g in ipairs({CoreGui, player:FindFirstChild("PlayerGui")}) do
+			if g then
+				for _, d in ipairs(g:GetDescendants()) do
+					if d:IsA("UIStroke") and (d:FindFirstAncestorOfClass("ScreenGui") or {}).Name ~= "KNY_MinimapGui" then
+						d.Color = col
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function applyBg(id, alpha)
+	if id then
+		local f = asset(id)
+		if f ~= "" then pcall(function() if type(Window.SetBackgroundImage) == "function" then Window:SetBackgroundImage(f) end end) end
+	end
+	if alpha then pcall(function() if type(Window.SetBackgroundImageTransparency) == "function" then Window:SetBackgroundImageTransparency(alpha) end end) end
+end
+task.delay(0.35, function() applyAccent(cfg.fovColor) end)
+
+-- Movimiento, Vuelo y Plataforma
+local spinYaw, hoverY, riding, rideToken, platPart = 0, nil, false, 0, nil
+local function clearPlat() if platPart then pcall(function() platPart:Destroy() end); platPart = nil end end
+local function cancelRide() rideToken += 1; riding = false; clearPlat() end
+
+local function rideTo(worldPos)
+	local root, hum = getRootHum()
+	if not root or not hum or not worldPos then return end
+	rideToken += 1; local tok = rideToken; riding = true; hoverY = nil; clearPlat()
+	local p = Instance.new("Part")
+	p.Size, p.Material, p.Color, p.Transparency, p.Anchored, p.CanCollide, p.Parent = Vector3.new(8, 1.2, 8), Enum.Material.SmoothPlastic, Color3.new(1, 1, 1), 0.05, true, true, Workspace
+	platPart = p
+	local platPos = Vector3.new(root.Position.X, root.Position.Y - 3.6, root.Position.Z)
+	local destPos = Vector3.new(worldPos.X, worldPos.Y - 3.6, worldPos.Z)
+	while rideToken == tok and riding and p.Parent and root.Parent and hum.Health > 0 do
+		local dt = math.clamp(RunService.Heartbeat:Wait(), 0.001, 0.05)
+		local delta = destPos - platPos
+		if delta.Magnitude <= 1.25 then
+			pcall(function() p.CFrame = CFrame.new(destPos); root.AssemblyLinearVelocity = Vector3.zero; root.CFrame = CFrame.new(destPos + Vector3.new(0, 3.7, 0)) end)
+			break
+		end
+		local dir = delta.Unit
+		platPos += dir * math.min(delta.Magnitude, 68 * dt)
+		pcall(function()
+			p.CFrame = CFrame.new(platPos)
+			root.AssemblyLinearVelocity = dir * 68
+			root.CFrame = CFrame.new(platPos + Vector3.new(0, 3.7, 0))
+		end)
+	end
+	if rideToken == tok then riding = false; hoverY = root and root.Position.Y or nil; task.delay(0.35, function() if rideToken == tok and platPart == p then clearPlat() end end) end
+end
+
+local function tpPlayer(label)
+	if not label or label == "Sin otros jugadores" then return end
+	local name = tostring(label):match("^[^%(]+"):gsub("%s+$", "")
+	local target = Players:FindFirstChild(name)
+	local tRoot = target and target.Character and (target.Character:FindFirstChild("HumanoidRootPart") or target.Character:FindFirstChild("Head"))
+	local mRoot = getRootHum()
+	if tRoot and mRoot then cancelRide(); pcall(function() mRoot.AssemblyLinearVelocity = Vector3.zero; mRoot.CFrame = tRoot.CFrame + Vector3.new(0, 3, 0) end) end
+end
+
+-- ESP
+local hlFolder = Instance.new("Folder"); hlFolder.Name = "WindUI_ESP_Highlights"
+pcall(function() hlFolder.Parent = CoreGui end); if not hlFolder.Parent then hlFolder.Parent = player:WaitForChild("PlayerGui") end
+local espMap = {}
+local function updateESP(cam)
+	local col = toColor(cfg.espColor)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			if not espMap[plr] then
+				local h = Instance.new("Highlight"); h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop; h.FillTransparency = 0.5; h.OutlineTransparency = 0; h.Parent = hlFolder; espMap[plr] = h
+			end
+			local h, ch, root = espMap[plr], plr.Character, plr.Character and (plr.Character:FindFirstChild("HumanoidRootPart") or plr.Character:FindFirstChild("Torso") or plr.Character:FindFirstChild("UpperTorso"))
+			if not cfg.enabled or not cfg.bodyHighlight or not isAlive(ch) or not root or not isEnemy(plr) or (root.Position - cam.CFrame.Position).Magnitude > (tonumber(cfg.espDistance) or 2500) then
+				h.Enabled, h.Adornee = false, nil
+			else
+				h.Adornee, h.FillColor, h.OutlineColor, h.Enabled = ch, col, col, true
+			end
+		end
+	end
+end
+Players.PlayerRemoving:Connect(function(plr) if espMap[plr] then pcall(function() espMap[plr]:Destroy() end); espMap[plr] = nil end end)
+
+-- Hitbox (sin colision fisica, siempre visible)
+local hbSaved, hbAdorn, hbBox, hbSig = {}, {}, {}, ""
+local function clearHitbox()
+	hbSig = ""
+	for p, s in pairs(hbSaved) do
+		if hbAdorn[p] then pcall(function() hbAdorn[p]:Destroy() end); hbAdorn[p] = nil end
+		if hbBox[p] then pcall(function() hbBox[p]:Destroy() end); hbBox[p] = nil end
+		if p and p.Parent then pcall(function() p.Size, p.Transparency, p.CanCollide, p.Massless, p.Material, p.Color = s.Size, s.Transparency, s.CanCollide, s.Massless, s.Material, s.Color end) end
+		hbSaved[p] = nil
+	end
+end
+local function syncHitbox(force)
+	if not cfg.hitboxEnabled then if next(hbSaved) then clearHitbox() end; return end
+	local sz = math.clamp(tonumber(cfg.hitboxSize) or 14, 2, 20)
+	local tr = math.clamp(tonumber(cfg.hitboxTransparency) or 0.55, 0, 0.9)
+	local col = toColor(cfg.hitboxColor, Color3.fromRGB(168, 85, 247))
+	local vec, active, toks = Vector3.new(sz, sz, sz), {}, {tostring(sz), tostring(tr), tostring(cfg.ignoreTeam), tostring(cfg.hitboxShowOutline), tostring(col)}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isEnemy(plr) and isAlive(plr.Character) then
+			for _, n in ipairs({"UpperTorso", "Torso", "HumanoidRootPart"}) do
+				local p = plr.Character:FindFirstChild(n)
+				if p and p:IsA("BasePart") then active[p] = true; table.insert(toks, p:GetDebugId()); break end
+			end
+		end
+	end
+	table.sort(toks); local sig = table.concat(toks, "|")
+	if not force and sig == hbSig then return end; hbSig = sig
+	for p in pairs(active) do
+		if not hbSaved[p] then
+			local mless = false; pcall(function() mless = p.Massless end)
+			hbSaved[p] = {Size = p.Size, Transparency = p.Transparency, CanCollide = p.CanCollide, Massless = mless, Material = p.Material, Color = p.Color}
+		end
+		pcall(function() p.CanCollide = false; p.Massless = true; p.Size = vec; p.Color = col; p.Material = Enum.Material.SmoothPlastic; if p.Name ~= "HumanoidRootPart" then p.Transparency = tr end end)
+		local ad = hbAdorn[p] or Instance.new("BoxHandleAdornment")
+		ad.AlwaysOnTop, ad.ZIndex, ad.Adornee, ad.Size, ad.Color3, ad.Transparency, ad.Visible, ad.Parent = true, 10, p, vec, col, math.clamp(tr, 0.15, 0.78), true, Workspace:FindFirstChildOfClass("Terrain") or Workspace
+		hbAdorn[p] = ad
+		if cfg.hitboxShowOutline then
+			local bx = hbBox[p] or Instance.new("SelectionBox")
+			bx.LineThickness, bx.SurfaceTransparency, bx.Adornee, bx.Color3, bx.SurfaceColor3, bx.Visible = 0.06, math.clamp(tr + 0.15, 0.25, 0.85), p, col, col, true
+			pcall(function() bx.Parent = CoreGui end); if not bx.Parent then bx.Parent = p end
+			hbBox[p] = bx
+		elseif hbBox[p] then pcall(function() hbBox[p]:Destroy() end); hbBox[p] = nil end
+	end
+	for p, s in pairs(hbSaved) do
+		if not active[p] then
+			if hbAdorn[p] then pcall(function() hbAdorn[p]:Destroy() end); hbAdorn[p] = nil end
+			if hbBox[p] then pcall(function() hbBox[p]:Destroy() end); hbBox[p] = nil end
+			if p and p.Parent then pcall(function() p.Size, p.Transparency, p.CanCollide, p.Massless, p.Material, p.Color = s.Size, s.Transparency, s.CanCollide, s.Massless, s.Material, s.Color end) end
+			hbSaved[p] = nil
+		end
+	end
+end
+
+-- Aim Assist (FOV + Raycast + Lerp, sin Aim Lock)
+local aimActive = false
+local holdingAim = false
+
+pcall(function()
+	UserInputService.InputBegan:Connect(function(i, gp)
+		if not gp and (i.UserInputType == Enum.UserInputType.MouseButton2 or i.UserInputType == Enum.UserInputType.Touch or i.KeyCode == Enum.KeyCode.ButtonL2) then
+			holdingAim = true
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton2 or i.UserInputType == Enum.UserInputType.Touch or i.KeyCode == Enum.KeyCode.ButtonL2 then
+			holdingAim = false
+		end
+	end)
+end)
+
+local fovCircle
+pcall(function()
+	if Drawing and type(Drawing.new) == "function" then
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness, fovCircle.NumSides, fovCircle.Filled, fovCircle.Visible = 1.6, 64, false, false
+	end
+end)
+
+local function getAimBodyPart(char)
+	if not char then return nil end
+	if cfg.aimPart == "Head" then
+		return char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+	end
+	return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+end
+
+local function hasSight(cam, part, pos)
+	if not cfg.visibleOnly then return true end
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = {cam, hlFolder, player.Character}
+	local hit = Workspace:Raycast(cam.CFrame.Position, pos - cam.CFrame.Position, rp)
+	return (not hit) or hit.Instance:IsDescendantOf(part.Parent)
+end
+
+local function updateAim(cam, dt)
+	local col = toColor(cfg.fovColor)
+	local rad = tonumber(cfg.fovRadius) or 195
+	if fovCircle then
+		pcall(function()
+			fovCircle.Visible = aimActive and (cfg.showFOV ~= false)
+			fovCircle.Position = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+			fovCircle.Radius = rad
+			fovCircle.Color = col
+		end)
+	end
+	if not aimActive then return end
+	if cfg.onlyWhileAiming and not holdingAim then return end
+
+	local myRoot = getRootHum()
+	local refPos = myRoot and myRoot.Position or cam.CFrame.Position
+	local center = Vector2.new(cam.ViewportSize.X * 0.5, cam.ViewportSize.Y * 0.5)
+	local bestDist, bestPos = rad, nil
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isEnemy(plr) and isAlive(plr.Character) then
+			local part = getAimBodyPart(plr.Character)
+			if part and (part.Position - refPos).Magnitude <= (tonumber(cfg.aimDistance) or 360) then
+				local pos = part.Position
+				if cfg.aimPrediction then
+					local r = plr.Character:FindFirstChild("HumanoidRootPart") or part
+					local v = Vector3.zero
+					pcall(function() v = r.AssemblyLinearVelocity end)
+					if v.Magnitude > 1.2 then
+						local lt = math.clamp((pos - refPos).Magnitude / 280, 0, 0.25) * (tonumber(cfg.predictionScale) or 1.0)
+						pos += Vector3.new(v.X * lt, v.Y * lt * 0.45, v.Z * lt)
+					end
+				end
+				local sp, vis = cam:WorldToViewportPoint(pos)
+				if vis and sp.Z > 0 then
+					local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+					if d <= bestDist and hasSight(cam, part, pos) then
+						bestDist, bestPos = d, pos
+					end
+				end
+			end
+		end
+	end
+
+	if not bestPos then return end
+	dt = math.clamp(dt or (1 / 60), 0.001, 0.05)
+	local sm = math.clamp((tonumber(cfg.smoothness) or 75) / 100, 0.05, 1)
+	local alpha = sm >= 0.99 and 1 or math.clamp(1 - math.exp(-(8 + sm * 32) * dt), 0.05, 1)
+	pcall(function()
+		cam.CFrame = cam.CFrame:Lerp(CFrame.lookAt(cam.CFrame.Position, bestPos), alpha)
+	end)
+end
+
+local hbTick = 0
+RunService.RenderStepped:Connect(function(dt)
+	local cam = Workspace.CurrentCamera; if not cam then return end
+	pcall(updateESP, cam)
+	hbTick += (dt or 1/60); if hbTick >= 0.25 then hbTick = 0; pcall(function() syncHitbox(false) end) end
+	local root, hum = getRootHum()
+	if cfg.walkSpeedEnabled and hum then pcall(function() hum.WalkSpeed = tonumber(cfg.walkSpeedValue) or 28 end) end
+	if cfg.cameraZoomEnabled then pcall(function() player.CameraMinZoomDistance, player.CameraMaxZoomDistance = 0.5, tonumber(cfg.cameraZoomDistance) or 60 end) end
+	if cfg.flyEnabled and not riding and root and hum then
+		dt = math.clamp(dt or 1/60, 0.001, 0.05); spinYaw = (spinYaw + (tonumber(cfg.flySpinSpeed) or 3.2) * dt) % (math.pi * 2)
+		hoverY = hoverY or root.Position.Y
+		local md, vel = hum.MoveDirection, Vector3.zero
+		if md.Magnitude > 0.05 then
+			local h = Vector3.new(md.X, 0, md.Z).Unit
+			vel = (h + Vector3.new(0, cam.CFrame.LookVector.Y * 0.45, 0)).Unit * (tonumber(cfg.flySpeed) or 48)
+			hoverY = root.Position.Y + vel.Y * dt
+			pcall(function() root.CFrame = CFrame.new(root.Position + vel * dt) * CFrame.Angles(0, spinYaw, 0) end)
+		else
+			pcall(function() root.CFrame = CFrame.new(root.Position.X, hoverY, root.Position.Z) * CFrame.Angles(0, spinYaw, 0) end)
+		end
+		pcall(function() root.AssemblyLinearVelocity, root.AssemblyAngularVelocity = vel, Vector3.zero end)
+	else hoverY = nil end
+	pcall(updateAim, cam, dt)
+end)
+
+-- Mini-Mapa
+local mapGui = Instance.new("ScreenGui"); mapGui.Name, mapGui.ResetOnSpawn, mapGui.Enabled = "KNY_MinimapGui", false, false
+pcall(function() mapGui.Parent = CoreGui end); if not mapGui.Parent then mapGui.Parent = player:WaitForChild("PlayerGui") end
+local mapBox = Instance.new("Frame"); mapBox.Size, mapBox.Position, mapBox.BackgroundColor3, mapBox.Active, mapBox.Draggable, mapBox.Parent = UDim2.fromOffset(204, 218), UDim2.new(1, -218, 0.5, -109), Color3.fromRGB(9, 12, 18), true, true, mapGui
+Instance.new("UICorner", mapBox).CornerRadius = UDim.new(0, 12)
+local mapCanvas = Instance.new("TextButton"); mapCanvas.Size, mapCanvas.Position, mapCanvas.BackgroundColor3, mapCanvas.Text, mapCanvas.ClipsDescendants, mapCanvas.Parent = UDim2.new(1, -14, 1, -28), UDim2.fromOffset(7, 22), Color3.fromRGB(28, 56, 36), "", true, mapBox
+Instance.new("UICorner", mapCanvas).CornerRadius = UDim.new(0, 8)
+local mapLayer = Instance.new("Frame"); mapLayer.Size, mapLayer.BackgroundTransparency, mapLayer.Parent = UDim2.fromScale(1, 1), 1, mapCanvas
+local selfDot = Instance.new("Frame"); selfDot.Size, selfDot.AnchorPoint, selfDot.Position, selfDot.BackgroundColor3, selfDot.ZIndex, selfDot.Parent = UDim2.fromOffset(8, 8), Vector2.new(0.5, 0.5), UDim2.fromScale(0.5, 0.5), Color3.fromRGB(0, 255, 130), 6, mapCanvas
+Instance.new("UICorner", selfDot).CornerRadius = UDim.new(1, 0)
+
+mapCanvas.MouseButton1Click:Connect(function()
+	local root = getRootHum(); if not root then return end
+	local mp = UserInputService:GetMouseLocation()
+	local iy = 0; pcall(function() iy = GuiService:GetGuiInset().Y end)
+	local nx = math.clamp((mp.X - mapCanvas.AbsolutePosition.X)/math.max(1, mapCanvas.AbsoluteSize.X), 0, 1)
+	local ny = math.clamp((mp.Y - iy - mapCanvas.AbsolutePosition.Y)/math.max(1, mapCanvas.AbsoluteSize.Y), 0, 1)
+	local r = tonumber(cfg.minimapRadius) or 300
+	local tx, tz = root.Position.X + (nx - 0.5)*2*r, root.Position.Z + (ny - 0.5)*2*r
+	local rp = RaycastParams.new(); rp.FilterType = Enum.RaycastFilterType.Exclude; rp.FilterDescendantsInstances = {player.Character, platPart}
+	local hit = Workspace:Raycast(Vector3.new(tx, root.Position.Y + 250, tz), Vector3.new(0, -1000, 0), rp)
+	task.spawn(rideTo, Vector3.new(tx, (hit and hit.Position.Y or 0) + 60, tz))
+end)
+
+task.spawn(function()
+	while task.wait(0.85) do
+		if mapGui.Enabled then
+			local root = getRootHum(); local r = tonumber(cfg.minimapRadius) or 300
+			if root then
+				for _, c in ipairs(mapLayer:GetChildren()) do c:Destroy() end
+				local added = 0
+				for _, o in ipairs(Workspace:GetDescendants()) do
+					if added >= 80 then break end
+					if o:IsA("BasePart") and not (player.Character and o:IsDescendantOf(player.Character)) and o ~= platPart and (o.Size.X >= 8 or o.Size.Z >= 8) and o.Size.X <= 900 and o.Size.Z <= 900 then
+						local sx, sy = 0.5 + (o.Position.X - root.Position.X)/(r*2), 0.5 + (o.Position.Z - root.Position.Z)/(r*2)
+						if sx >= -0.2 and sx <= 1.2 and sy >= -0.2 and sy <= 1.2 then
+							local f = Instance.new("Frame"); f.AnchorPoint, f.Position, f.Size, f.BackgroundColor3, f.BackgroundTransparency, f.BorderSizePixel, f.Parent = Vector2.new(0.5, 0.5), UDim2.fromScale(math.clamp(sx, 0, 1), math.clamp(sy, 0, 1)), UDim2.fromScale(math.clamp(o.Size.X/(r*2), 0.03, 0.85), math.clamp(o.Size.Z/(r*2), 0.03, 0.85)), Color3.fromRGB(130, 110, 90), 0.25, 0, mapLayer
+							added += 1
+						end
+					end
+				end
+			end
+		end
+	end
+end)
+
+-- UI Tabs
+local T1 = Window:Tab({Title = "Inicio", Icon = "home"})
+local T2 = Window:Tab({Title = "Movimiento", Icon = "zap"})
+local T3 = Window:Tab({Title = "Teleport", Icon = "navigation"})
+local T4 = Window:Tab({Title = "ESP", Icon = "eye"})
+local T5 = Window:Tab({Title = "COMBAT", Icon = "swords"})
+local T6 = Window:Tab({Title = "Apariencia", Icon = "palette"})
+
+local S1 = T1:Section({Title = "Servidor y Bypass"})
+S1:Paragraph({Title = player.DisplayName .. " (@" .. player.Name .. ")", Desc = "ID: " .. player.UserId})
+S1:Button({Title = "Rejoin Server", Callback = function() pcall(function() if game.JobId ~= "" then TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player) else TeleportService:Teleport(game.PlaceId, player) end end) end})
+S1:Toggle({Title = "Anti-Lag Potente", Value = cfg.antiLagEnabled == true, Callback = function(v) cfg.antiLagEnabled = (v == true); saveCfg(); task.spawn(setAntiLag, cfg.antiLagEnabled) end})
+S1:Toggle({Title = "Bypass Anti-Kick", Value = cfg.bypassEnabled ~= false, Callback = function(v) cfg.bypassEnabled = (v == true); saveCfg() end})
+
+local S2 = T2:Section({Title = "Movimiento"})
+S2:Toggle({Title = "Vuelo Móvil", Value = cfg.flyEnabled == true, Callback = function(v) cfg.flyEnabled = (v == true); hoverY = nil; saveCfg() end})
+S2:Slider({Title = "Velocidad Vuelo", Step = 5, Value = {Min = 15, Max = 140, Default = cfg.flySpeed}, Callback = function(n) cfg.flySpeed = n; saveCfg() end})
+S2:Slider({Title = "Velocidad Giro", Step = 0.2, Value = {Min = 0.8, Max = 10, Default = cfg.flySpinSpeed}, Callback = function(n) cfg.flySpinSpeed = n; saveCfg() end})
+S2:Toggle({Title = "WalkSpeed", Value = cfg.walkSpeedEnabled == true, Callback = function(v) cfg.walkSpeedEnabled = (v == true); saveCfg() end})
+S2:Slider({Title = "Valor WalkSpeed", Step = 1, Value = {Min = 16, Max = 123, Default = cfg.walkSpeedValue}, Callback = function(n) cfg.walkSpeedValue = n; saveCfg() end})
+S2:Toggle({Title = "Zoom Cámara", Value = cfg.cameraZoomEnabled == true, Callback = function(v) cfg.cameraZoomEnabled = (v == true); saveCfg() end})
+S2:Slider({Title = "Distancia Zoom", Step = 5, Value = {Min = 5, Max = 120, Default = cfg.cameraZoomDistance}, Callback = function(n) cfg.cameraZoomDistance = n; saveCfg() end})
+
+local S3 = T3:Section({Title = "Mini-Mapa y TP"})
+local selPlr, dropPlr
+local function plrOpts() local t = {}; for _, p in ipairs(Players:GetPlayers()) do if p ~= player then table.insert(t, p.Name) end end; return #t > 0 and t or {"Sin otros jugadores"} end
+S3:Toggle({Title = "Mostrar Mini-Mapa", Value = false, Callback = function(v) mapGui.Enabled = (v == true) end})
+S3:Slider({Title = "Radio Mini-Mapa", Step = 20, Value = {Min = 100, Max = 800, Default = cfg.minimapRadius}, Callback = function(n) cfg.minimapRadius = n; saveCfg() end})
+S3:Button({Title = "Quitar Plataforma", Callback = cancelRide})
+dropPlr = S3:Dropdown({Title = "Jugador", Values = plrOpts(), Value = plrOpts()[1], Callback = function(o) selPlr = o end})
+S3:Button({Title = "Hacer TP", Callback = function() tpPlayer(selPlr) end})
+S3:Button({Title = "Actualizar Lista", Callback = function() local o = plrOpts(); selPlr = o[1]; pcall(function() if dropPlr and dropPlr.Refresh then dropPlr:Refresh(o, true) end end) end})
+
+local S4 = T4:Section({Title = "ESP"})
+S4:Toggle({Title = "Activar ESP", Value = false, Callback = function(v) cfg.enabled = (v == true) end})
+S4:Toggle({Title = "Cuerpo", Value = cfg.bodyHighlight ~= false, Callback = function(v) cfg.bodyHighlight = (v == true); saveCfg() end})
+S4:Toggle({Title = "Ignorar Equipo", Value = cfg.ignoreTeam ~= false, Callback = function(v) cfg.ignoreTeam = (v == true); saveCfg(); syncHitbox(true) end})
+S4:Slider({Title = "Distancia ESP", Step = 50, Value = {Min = 100, Max = 5000, Default = cfg.espDistance}, Callback = function(n) cfg.espDistance = n; saveCfg() end})
+S4:Colorpicker({Title = "Color ESP", Default = toColor(cfg.espColor), Callback = function(c) cfg.espColor = toRgb(c); saveCfg() end})
+
+local S5 = T5:Section({Title = "Aim Assist y Hitbox"})
+S5:Toggle({Title = "Activar Aim Assist", Value = false, Callback = function(v) aimActive = (v == true) end})
+S5:Toggle({Title = "Predicción", Value = cfg.aimPrediction ~= false, Callback = function(v) cfg.aimPrediction = (v == true); saveCfg() end})
+S5:Slider({Title = "Fuerza Predicción", Step = 0.1, Value = {Min = 0.5, Max = 2.0, Default = cfg.predictionScale}, Callback = function(n) cfg.predictionScale = n; saveCfg() end})
+S5:Toggle({Title = "Solo al Apuntar/Tocar", Value = cfg.onlyWhileAiming == true, Callback = function(v) cfg.onlyWhileAiming = (v == true); saveCfg() end})
+S5:Toggle({Title = "Mostrar FOV", Value = cfg.showFOV ~= false, Callback = function(v) cfg.showFOV = (v == true); saveCfg() end})
+S5:Slider({Title = "Tamaño FOV", Step = 5, Value = {Min = 40, Max = 350, Default = cfg.fovRadius}, Callback = function(n) cfg.fovRadius = n; saveCfg() end})
+S5:Slider({Title = "Suavizado", Step = 5, Value = {Min = 10, Max = 100, Default = cfg.smoothness}, Callback = function(n) cfg.smoothness = n; saveCfg() end})
+S5:Slider({Title = "Distancia Aim Assist", Step = 10, Value = {Min = 30, Max = 1000, Default = cfg.aimDistance}, Callback = function(n) cfg.aimDistance = n; saveCfg() end})
+S5:Dropdown({Title = "Parte Objetivo", Values = {"Torso", "Head"}, Value = cfg.aimPart, Callback = function(o) cfg.aimPart = o; saveCfg() end})
+S5:Toggle({Title = "Solo Visibles", Value = cfg.visibleOnly == true, Callback = function(v) cfg.visibleOnly = (v == true); saveCfg() end})
+S5:Toggle({Title = "Hitbox Enemigos", Value = cfg.hitboxEnabled == true, Callback = function(v) cfg.hitboxEnabled = (v == true); saveCfg(); if cfg.hitboxEnabled then syncHitbox(true) else clearHitbox() end end})
+S5:Slider({Title = "Tamaño Hitbox", Step = 1, Value = {Min = 2, Max = 20, Default = cfg.hitboxSize}, Callback = function(n) cfg.hitboxSize = n; saveCfg(); if cfg.hitboxEnabled then syncHitbox(true) end end})
+S5:Slider({Title = "Transparencia Hitbox", Step = 0.05, Value = {Min = 0, Max = 0.9, Default = cfg.hitboxTransparency}, Callback = function(n) cfg.hitboxTransparency = n; saveCfg(); if cfg.hitboxEnabled then syncHitbox(true) end end})
+S5:Toggle({Title = "Contorno Hitbox", Value = cfg.hitboxShowOutline ~= false, Callback = function(v) cfg.hitboxShowOutline = (v == true); saveCfg(); if cfg.hitboxEnabled then syncHitbox(true) end end})
+S5:Colorpicker({Title = "Color Hitbox", Default = toColor(cfg.hitboxColor, Color3.fromRGB(168, 85, 247)), Callback = function(c) cfg.hitboxColor = toRgb(c); saveCfg(); if cfg.hitboxEnabled then syncHitbox(true) end end})
+
+local S6 = T6:Section({Title = "Apariencia"})
+S6:Dropdown({
+	Title = "Fondos por Defecto",
+	Values = {"Default Void (113997569040171)", "Pure White (111846558754599)", "Night Shadow (138685792879446)"},
+	Value = cfg.bgPreset,
+	Callback = function(o)
+		local d = digits(o)
+		if KNOWN_BG_IDS[d] then cfg.bgId, cfg.bgPreset = d, o; applyBg(d); saveCfg() end
+	end
+})
+S6:Slider({Title = "Transparencia Fondo", Step = 5, Value = {Min = 0, Max = 100, Default = cfg.bgTransparency}, Callback = function(n) cfg.bgTransparency = n; applyBg(nil, n / 100); saveCfg() end})
+S6:Colorpicker({Title = "Color Tema y FOV", Default = toColor(cfg.fovColor), Callback = function(c) cfg.fovColor = toRgb(c); applyAccent(c); saveCfg() end})
+S6:Toggle({Title = "Auto-Guardado", Value = autoSave, Callback = function(v) autoSave = (v == true); if autoSave then saveCfg() end end})
